@@ -1,38 +1,37 @@
 package dev.eths.legacytab.tab;
 
+import com.github.retrooper.packetevents.protocol.player.User;
 import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfo;
-import dev.eths.legacytab.player.WrappedTabPlayer;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfo.Action;
+import com.github.retrooper.packetevents.wrapper.play.server.WrapperPlayServerPlayerInfo.PlayerData;
 
 import java.util.ArrayList;
-import java.util.LinkedList;
-import java.util.Queue;
+import java.util.List;
 
-public class PlayerInfoQueue {
-    private final WrappedTabPlayer tabPlayer;
-    private final WrapperPlayServerPlayerInfo.Action action;
-    private final Queue<WrapperPlayServerPlayerInfo.PlayerData> queue = new LinkedList<>();
+/** Batches player info changes of one kind into a single packet. */
+final class PlayerInfoQueue {
 
-    public PlayerInfoQueue(WrappedTabPlayer tabPlayer, WrapperPlayServerPlayerInfo.Action action) {
-        this.tabPlayer = tabPlayer;
+    private final User user;
+    private final Action action;
+    private List<PlayerData> pending = new ArrayList<>();
+
+    PlayerInfoQueue(User user, Action action) {
+        this.user = user;
         this.action = action;
     }
 
-    public void push(WrapperPlayServerPlayerInfo.PlayerData data) {
-        queue.add(data);
+    void push(PlayerData data) {
+        pending.add(data);
     }
 
-    public void flush() {
-        if (queue.isEmpty()) {
+    void flush() {
+        if (pending.isEmpty()) {
             return;
         }
 
-        tabPlayer.getUser().sendPacket(
-                new WrapperPlayServerPlayerInfo(
-                    WrapperPlayServerPlayerInfo.Action.REMOVE_PLAYER,
-                    new ArrayList<>(queue) // Copy because we will reuse the queue
-                )
-        );
-
-        queue.clear();
+        // Hand the list to the packet and start a fresh one, rather than copying it
+        List<PlayerData> batch = pending;
+        pending = new ArrayList<>();
+        user.sendPacket(new WrapperPlayServerPlayerInfo(action, batch));
     }
 }

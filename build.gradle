@@ -33,6 +33,13 @@ compileJava {
     options.encoding = "UTF-8"
 }
 
+shadowJar {
+    // Bundled libraries get their own package, so they can't clash with copies bundled by other plugins
+    relocate 'com.github.retrooper.packetevents', 'dev.eths.legacytab.libs.packetevents.api'
+    relocate 'io.github.retrooper.packetevents', 'dev.eths.legacytab.libs.packetevents.impl'
+    relocate 'net.kyori', 'dev.eths.legacytab.libs.kyori'
+}
+
 tasks.build {
     dependsOn shadowJar
 }

@@ -1,25 +1,28 @@
 package dev.eths.legacytab;
 
-import lombok.Getter;
-import dev.eths.legacytab.listener.PlayerJoinListener;
-import dev.eths.legacytab.listener.PlayerQuitListener;
-import dev.eths.legacytab.player.WrappedTabPlayer;
+import dev.eths.legacytab.example.ExampleAdapter;
 import dev.eths.legacytab.tab.TabAdapter;
-import dev.eths.legacytab.thread.LegacyTabThread;
-import org.bukkit.entity.Player;
+import org.bukkit.event.EventHandler;
+import org.bukkit.event.Listener;
+import org.bukkit.event.player.PlayerJoinEvent;
 import org.bukkit.plugin.java.JavaPlugin;
 
-import java.util.HashMap;
-import java.util.UUID;
+/** Standalone demo plugin: shows {@link ExampleAdapter} to every player. */
+public final class LegacyTabPlugin extends JavaPlugin implements Listener {
 
-public class LegacyTabPlugin extends JavaPlugin {
+    private final TabAdapter exampleAdapter = new ExampleAdapter();
+    private LegacyTab legacyTab;
 
+    @Override
     public void onEnable() {
-        new LegacyTab(this);
+        legacyTab = new LegacyTab(this);
+
+        getServer().getPluginManager().registerEvents(this, this);
+        getServer().getOnlinePlayers().forEach(player -> legacyTab.setAdapter(player, exampleAdapter));
     }
 
-    public void onDisable() {
-
+    @EventHandler
+    public void onJoin(PlayerJoinEvent event) {
+        legacyTab.setAdapter(event.getPlayer(), exampleAdapter);
     }
-
 }

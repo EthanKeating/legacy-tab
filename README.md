@@ -27,36 +27,54 @@ To start using Legacy-Tab, you simply need to initialize the API and send your d
 Initialize with your plugin's instance:
 ```java
 // Initialize LegacyTab in your onEnable
-  LegacyTab legacyTab = new LegacyTab(plugin);
+LegacyTab legacyTab = new LegacyTab(plugin);
 ```
+
+LegacyTab starts PacketEvents for you, unless your plugin already set it up. It shuts itself down when your plugin is disabled, and you can also stop it earlier with `legacyTab.shutdown()`.
 
 Create a Tab Adapter (Also supports anonymous classes)
 ```java
 public class ExampleAdapter extends TabAdapter {
 
     @Override
-    public HashMap<Integer, TabItem> getItems(WrappedTabPlayer tabPlayer) {
-        HashMap<Integer, TabItem> items = new HashMap<>();
-        
-        items.put(0, new TabItem() //Set the tab item of the first slot
-                .setPing(0) //Set 0 ping to hide it on most pvp clients
-                .setSkin(Skin.DEAD) //Use the built-in Skins or Cache skins using 'new Skin(UUID)'
-                .setText("&cHello World!")); //Sets the text displayed on the fake player
+    public Map<Integer, TabItem> getItems(WrappedTabPlayer tabPlayer) {
+        Map<Integer, TabItem> items = new HashMap<>();
+
+        items.put(0, new TabItem() // Slot 0: the top of the left column
+                .setPing(0) // Set 0 ping to hide it on most pvp clients
+                .setSkin(Skin.DEAD) // One of the built-in skins, or one from Skin.fetch(uuid)
+                .setText("&cHello World!")); // Supports & color codes
 
         return items;
     }
 
     @Override
-    public void tick() { } //Called every tick (50ms). Can be useful for time handling
+    public Pair<List<String>, List<String>> getHeaderFooter(WrappedTabPlayer tabPlayer) { // Optional
+        return new Pair<>(Arrays.asList("&aMy Server"), Arrays.asList("&7play.example.com"));
+    }
+
+    @Override
+    public void tick() { } // Optional. Called every tick (50ms), useful for time handling
 }
 ```
 
-Set a player's TabAdapter
-```java
-  Player player = event.getPlayer();
-  TabAdapter tabAdapter = new ExampleAdapter();
+Slots are numbered column by column: `slot = column * 20 + row`, so slots 0-19 are the left column. 1.7 clients only have three columns (slots 0-59), and don't show skins, ping, or the header and footer.
 
-  legacyTab.setAdapter(player, tabAdapter);
+Set a player's TabAdapter (from any thread)
+```java
+Player player = event.getPlayer();
+TabAdapter tabAdapter = new ExampleAdapter();
+
+legacyTab.setAdapter(player, tabAdapter);
+```
+
+### Threading
+Adapters are called from LegacyTab's own thread, not the server thread. Most of the Bukkit API isn't thread-safe, so gather what you need (scores, online players, ...) on the server thread and only read it from your adapter.
+
+### Player skins
+`Skin.fetch(uuid)` downloads a player's skin from Mojang in the background and caches it:
+```java
+Skin.fetch(uuid).thenAccept(skin -> this.skin = skin);
 ```
 
 ---
