@@ -1,36 +1,50 @@
 package dev.eths.legacytab.util;
 
-import lombok.experimental.UtilityClass;
 import org.bukkit.ChatColor;
 
 import java.util.List;
+import java.util.stream.Collectors;
 
-@UtilityClass
-public class ColorUtil {
+public final class ColorUtil {
 
-    public String translate(String text) {
+    /** The longest team prefix or suffix a 1.7 client accepts. */
+    private static final int MAX_AFFIX_LENGTH = 16;
+
+    private ColorUtil() {
+    }
+
+    /** Turns {@code &} color codes into real ones. */
+    public static String translate(String text) {
         return ChatColor.translateAlternateColorCodes('&', text);
     }
 
-    public List<String> translate(List<String> lines) {
-        for(int i = 0; i < lines.size(); i++)
-            lines.set(i, translate(lines.get(i)));
-
-        return lines;
+    /** @return a new list with every line translated */
+    public static List<String> translate(List<String> lines) {
+        return lines.stream().map(ColorUtil::translate).collect(Collectors.toList());
     }
 
-    public Pair<String, String> splitLine(String string) {
-        String prefix = string, suffix = "";
-        string = ColorUtil.translate(string);
-
-        if(string.length() > 16) {
-            int splitAt = string.charAt(15) == ChatColor.COLOR_CHAR ? 15 : 16;
-            prefix = string.substring(0, splitAt);
-            suffix = ChatColor.getLastColors(prefix) + string.substring(splitAt);
-            suffix = suffix.substring(0, Math.min(suffix.length(), 16));
+    /**
+     * Splits {@code text} into a team prefix and suffix of up to 16 characters each, carrying the active colors over
+     * to the suffix. Anything longer is cut off.
+     */
+    public static Pair<String, String> splitLine(String text) {
+        String line = translate(text);
+        if (line.length() <= MAX_AFFIX_LENGTH) {
+            return new Pair<>(line, "");
         }
 
-        return new Pair<>(translate(prefix), translate(suffix));
+        String prefix = truncate(line, MAX_AFFIX_LENGTH);
+        String suffix = truncate(ChatColor.getLastColors(prefix) + line.substring(prefix.length()), MAX_AFFIX_LENGTH);
+        return new Pair<>(prefix, suffix);
     }
 
+    /** Cuts {@code text} to {@code maxLength} without leaving half a color code at the end. */
+    private static String truncate(String text, int maxLength) {
+        if (text.length() <= maxLength) {
+            return text;
+        }
+
+        boolean endsMidCode = text.charAt(maxLength - 1) == ChatColor.COLOR_CHAR;
+        return text.substring(0, endsMidCode ? maxLength - 1 : maxLength);
+    }
 }
