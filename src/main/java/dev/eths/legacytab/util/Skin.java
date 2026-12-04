@@ -3,30 +3,29 @@ package dev.eths.legacytab.util;
 import com.github.retrooper.packetevents.protocol.player.TextureProperty;
 import com.github.retrooper.packetevents.util.MojangAPIUtil;
 import lombok.AccessLevel;
-import lombok.EqualsAndHashCode;
 import lombok.Getter;
 import lombok.NonNull;
 
 import java.util.Collections;
 import java.util.List;
-import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.Executor;
-import java.util.concurrent.Executors;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 /** A signed skin texture. Use one of the built-in skins, or {@link #fetch(UUID)} a player's skin. */
 @Getter
-@EqualsAndHashCode
 public final class Skin {
 
-    private static final Map<UUID, Skin> CACHE = new ConcurrentHashMap<>();
-    private static final Executor LOOKUP_EXECUTOR = Executors.newCachedThreadPool(task -> {
-        Thread thread = new Thread(task, "legacy-tab-skin-lookup");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private static final int MAX_CACHE_SIZE = 2048;
+    private static final ConcurrentHashMap<UUID, CompletableFuture<Skin>> CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentLinkedQueue<UUID> CACHE_ORDER = new ConcurrentLinkedQueue<>();
+    private static final Executor LOOKUP_EXECUTOR = createLookupExecutor();
 
     public static final Skin LIGHT_GRAY = new Skin(
             "eyJ0aW1lc3RhbXAiOjE0MTEyNjg3OTI3NjUsInByb2ZpbGVJZCI6IjNmYmVjN2RkMGE1ZjQwYmY5ZDExODg1YTU0NTA3MTEyIiwicHJvZmlsZU5hbWUiOiJsYXN0X3VzZXJuYW1lIiwidGV4dHVyZXMiOnsiU0tJTiI6eyJ1cmwiOiJodHRwOi8vdGV4dHVyZXMubWluZWNyYWZ0Lm5ldC90ZXh0dXJlLzg0N2I1Mjc5OTg0NjUxNTRhZDZjMjM4YTFlM2MyZGQzZTMyOTY1MzUyZTNhNjRmMzZlMTZhOTQwNWFiOCJ9fX0=",
@@ -76,26 +75,50 @@ public final class Skin {
     private final String value;
     private final String signature;
     @Getter(AccessLevel.NONE)
-    @EqualsAndHashCode.Exclude
+    private final int cachedHashCode;
+    @Getter(AccessLevel.NONE)
     private final List<TextureProperty> texture;
 
     public Skin(@NonNull String value, String signature) {
         this.value = value;
         this.signature = signature;
+        this.cachedHashCode = 31 * value.hashCode() + Objects.hashCode(signature);
         this.texture = Collections.singletonList(new TextureProperty("textures", value, signature));
     }
 
     /**
-     * Looks up a player's skin from Mojang on a background thread. Successful lookups are cached, so calling this
-     * again for the same player is cheap. The future fails if Mojang can't be reached, rate-limits the request, or
-     * the player has no skin.
+     * Looks up a player's skin from Mojang on a background thread. Successful lookups are cached in a bounded cache
+     * and concurrent requests for the same UUID share one HTTP request. The future fails if Mojang can't be reached,
+     * rate-limits the request, or the player has no skin.
      */
-    public static CompletableFuture<Skin> fetch(UUID uuid) {
-        Skin cached = CACHE.get(uuid);
-        if (cached != null) {
-            return CompletableFuture.completedFuture(cached);
+    public static CompletableFuture<Skin> fetch(@NonNull UUID uuid) {
+        CompletableFuture<Skin> existing = CACHE.get(uuid);
+        if (existing != null) {
+            return existing;
         }
-        return CompletableFuture.supplyAsync(() -> CACHE.computeIfAbsent(uuid, Skin::download), LOOKUP_EXECUTOR);
+
+        CompletableFuture<Skin> created = new CompletableFuture<>();
+        CompletableFuture<Skin> previous = CACHE.putIfAbsent(uuid, created);
+        if (previous != null) {
+            return previous;
+        }
+
+        try {
+            LOOKUP_EXECUTOR.execute(() -> {
+                try {
+                    Skin skin = download(uuid);
+                    created.complete(skin);
+                    trackCacheEntry(uuid);
+                } catch (Throwable error) {
+                    CACHE.remove(uuid, created);
+                    created.completeExceptionally(error);
+                }
+            });
+        } catch (Throwable error) {
+            CACHE.remove(uuid, created);
+            created.completeExceptionally(error);
+        }
+        return created;
     }
 
     /** @return whether both skins show the same texture */
@@ -108,6 +131,54 @@ public final class Skin {
         return texture;
     }
 
+    @Override
+    public boolean equals(Object o) {
+        if (this == o) {
+            return true;
+        }
+        if (!(o instanceof Skin)) {
+            return false;
+        }
+        Skin other = (Skin) o;
+        if (this.cachedHashCode != other.cachedHashCode) {
+            return false;
+        }
+        return value.equals(other.value) && Objects.equals(signature, other.signature);
+    }
+
+    @Override
+    public int hashCode() {
+        return cachedHashCode;
+    }
+
+    private static void trackCacheEntry(UUID uuid) {
+        CACHE_ORDER.add(uuid);
+        while (CACHE.size() > MAX_CACHE_SIZE) {
+            UUID oldest = CACHE_ORDER.poll();
+            if (oldest == null) {
+                break;
+            }
+            CACHE.remove(oldest);
+        }
+    }
+
+    private static Executor createLookupExecutor() {
+        ThreadPoolExecutor executor = new ThreadPoolExecutor(
+                4,
+                4,
+                60L,
+                TimeUnit.SECONDS,
+                new LinkedBlockingQueue<>(),
+                task -> {
+                    Thread thread = new Thread(task, "legacy-tab-skin-lookup");
+                    thread.setDaemon(true);
+                    return thread;
+                }
+        );
+        executor.allowCoreThreadTimeOut(true);
+        return executor;
+    }
+
     private static Skin download(UUID uuid) {
         // Throws on HTTP errors such as rate limiting, and returns null on network errors
         List<TextureProperty> properties = MojangAPIUtil.requestPlayerTextureProperties(uuid);
@@ -115,10 +186,12 @@ public final class Skin {
             throw new IllegalStateException("Could not reach Mojang to look up the skin of " + uuid);
         }
 
-        return properties.stream()
-                .filter(property -> property.getName().equals("textures"))
-                .findFirst()
-                .map(property -> new Skin(property.getValue(), property.getSignature()))
-                .orElseThrow(() -> new IllegalStateException(uuid + " has no skin"));
+        for (int i = 0, size = properties.size(); i < size; i++) {
+            TextureProperty property = properties.get(i);
+            if ("textures".equals(property.getName())) {
+                return new Skin(property.getValue(), property.getSignature());
+            }
+        }
+        throw new IllegalStateException(uuid + " has no skin");
     }
 }
