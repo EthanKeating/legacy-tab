@@ -5,6 +5,7 @@ import com.github.retrooper.packetevents.protocol.player.ClientVersion;
 import com.github.retrooper.packetevents.protocol.player.User;
 import dev.eths.legacytab.tab.TabAdapter;
 import dev.eths.legacytab.tab.TabImpl;
+import lombok.AccessLevel;
 import lombok.Getter;
 import lombok.Setter;
 import org.bukkit.Bukkit;
@@ -25,6 +26,10 @@ public final class WrappedTabPlayer {
     @Setter
     private volatile TabAdapter tabAdapter = TabAdapter.DEFAULT;
 
+    /** Whether the last tick failed for this player, so repeated errors are logged once. Only touched by ticker thread. */
+    @Getter(AccessLevel.NONE)
+    private boolean tickFailing;
+
     public WrappedTabPlayer(Player player, User user) {
         this.uuid = player.getUniqueId();
         this.user = user;
@@ -38,5 +43,20 @@ public final class WrappedTabPlayer {
 
     public Player toBukkit() {
         return Bukkit.getPlayer(uuid);
+    }
+
+    /** @return {@code true} if the failure flag changed from {@code false} to {@code true} */
+    public boolean markTickFailed() {
+        if (tickFailing) {
+            return false;
+        }
+        tickFailing = true;
+        return true;
+    }
+
+    public void clearTickFailed() {
+        if (tickFailing) {
+            tickFailing = false;
+        }
     }
 }

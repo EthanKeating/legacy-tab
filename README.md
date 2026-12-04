@@ -60,6 +60,18 @@ public class ExampleAdapter extends TabAdapter {
 
 Slots are numbered column by column: `slot = column * 20 + row`, so slots 0-19 are the left column. 1.7 clients only have three columns (slots 0-59), and don't show skins, ping, or the header and footer.
 
+For minimal GC overhead on high-player-count servers, override `populate(WrappedTabPlayer, TabLayout)` instead of allocating a `Map` and `TabItem`s every tick:
+```java
+public class FastAdapter extends TabAdapter {
+
+    @Override
+    public void populate(WrappedTabPlayer tabPlayer, TabLayout layout) {
+        layout.set(0, "&cHello World!", Skin.DEAD, 0);
+        layout.setHeaderFooter(Arrays.asList("&aMy Server"), Arrays.asList("&7play.example.com"));
+    }
+}
+```
+
 Set a player's TabAdapter (from any thread)
 ```java
 Player player = event.getPlayer();

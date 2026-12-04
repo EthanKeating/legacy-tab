@@ -5,6 +5,7 @@ import com.github.retrooper.packetevents.PacketEventsAPI;
 import com.github.retrooper.packetevents.protocol.player.User;
 import dev.eths.legacytab.player.WrappedTabPlayer;
 import dev.eths.legacytab.tab.TabAdapter;
+import dev.eths.legacytab.tab.TabImpl;
 import io.github.retrooper.packetevents.factory.spigot.SpigotPacketEventsBuilder;
 import lombok.AccessLevel;
 import lombok.Getter;
@@ -39,8 +40,6 @@ public final class LegacyTab {
     private final JavaPlugin plugin;
     private final boolean ownsPacketEvents;
     private final Map<UUID, WrappedTabPlayer> players = new ConcurrentHashMap<>();
-    /** Players whose last update failed, so a broken adapter is logged once instead of every tick. */
-    private final Set<UUID> failingPlayers = ConcurrentHashMap.newKeySet();
     private final ConnectionListener listener = new ConnectionListener(this);
     private final AtomicBoolean shutdown = new AtomicBoolean();
 
@@ -110,7 +109,6 @@ public final class LegacyTab {
         // Clean up the clients, so a new instance (e.g. after a reload) starts from an empty tab list
         players.values().forEach(tabPlayer -> tabPlayer.getTabImpl().destroy());
         players.clear();
-        failingPlayers.clear();
 
         if (ownsPacketEvents) {
             PacketEvents.getAPI().terminate();
@@ -135,37 +133,59 @@ public final class LegacyTab {
 
     void untrack(Player player) {
         players.remove(player.getUniqueId());
-        failingPlayers.remove(player.getUniqueId());
     }
 
     private void tick() {
-        for (WrappedTabPlayer tabPlayer : players.values()) {
-            UUID uuid = tabPlayer.getUuid();
-            if (!tabPlayer.isConnected()) {
-                // Normally handled on quit, but setAdapter can race with a player leaving
-                players.remove(uuid, tabPlayer);
-                failingPlayers.remove(uuid);
-                continue;
-            }
-
-            // Read once, so a concurrent setAdapter can't swap it between ticking and rendering
-            TabAdapter adapter = tabPlayer.getTabAdapter();
-            try {
-                if (tickedAdapters.add(adapter)) {
-                    adapter.tick();
-                }
-                tabPlayer.getTabImpl().tick(adapter);
-                failingPlayers.remove(uuid);
-            } catch (Exception exception) {
-                // Contain failures to this player, so everyone else keeps updating
-                if (failingPlayers.add(uuid)) {
-                    plugin.getLogger().log(Level.WARNING, "Failed to update the tab list of " + uuid
-                            + ". Further errors are hidden until an update succeeds.", exception);
-                }
-            }
+        if (players.isEmpty()) {
+            return;
         }
 
-        tickedAdapters.clear();
+        TabAdapter singleTickedAdapter = null;
+        boolean multipleAdapters = false;
+        TabImpl.beginTickBatch();
+        try {
+            for (WrappedTabPlayer tabPlayer : players.values()) {
+                if (!tabPlayer.isConnected()) {
+                    // Normally handled on quit, but setAdapter can race with a player leaving
+                    players.remove(tabPlayer.getUuid(), tabPlayer);
+                    continue;
+                }
+
+                // Read once, so a concurrent setAdapter can't swap it between ticking and rendering
+                TabAdapter adapter = tabPlayer.getTabAdapter();
+                try {
+                    if (adapter != singleTickedAdapter) {
+                        if (singleTickedAdapter == null) {
+                            singleTickedAdapter = adapter;
+                            adapter.tick();
+                        } else {
+                            if (!multipleAdapters) {
+                                multipleAdapters = true;
+                                tickedAdapters.add(singleTickedAdapter);
+                            }
+                            if (tickedAdapters.add(adapter)) {
+                                adapter.tick();
+                            }
+                        }
+                    }
+
+                    tabPlayer.getTabImpl().tick(adapter);
+                    tabPlayer.clearTickFailed();
+                } catch (Exception exception) {
+                    // Contain failures to this player, so everyone else keeps updating
+                    if (tabPlayer.markTickFailed()) {
+                        plugin.getLogger().log(Level.WARNING, "Failed to update the tab list of "
+                                + tabPlayer.getUuid() + ". Further errors are hidden until an update succeeds.",
+                                exception);
+                    }
+                }
+            }
+        } finally {
+            if (multipleAdapters) {
+                tickedAdapters.clear();
+            }
+            TabImpl.endTickBatch();
+        }
     }
 
     private void stopTicker() {
